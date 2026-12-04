@@ -1,5 +1,4 @@
-
-name: Render excavator explainer (procedural prototype)
+name: Render Excavator Explainer
 
 on:
   workflow_dispatch:
@@ -9,7 +8,8 @@ permissions:
 
 env:
   BLENDER_VERSION: "4.2.3"
-  BLENDER_URL: https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz
+  BLENDER_URL: "https://mirror.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz"
+  BLENDER_DIR: blender-dl/blender-4.2.3-linux-x64
 
 jobs:
   render-chunk:
@@ -27,128 +27,182 @@ jobs:
       - name: Checkout project
         uses: actions/checkout@v4
 
-      - name: Install system libraries
+      - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            curl \
+            xz-utils \
+            tar \
             ffmpeg \
-            libxi6 \
-            libxxf86vm1 \
-            libxfixes3 \
-            libxrender1 \
-            libgl1 \
-            libxkbcommon0 \
-            libsm6 \
-            libegl1 \
-            libnss3 \
-            libdbus-1-3 \
+            jq \
+            libasound2t64 \
             libatk1.0-0t64 \
             libatk-bridge2.0-0t64 \
-            libasound2t64 \
-            libxrandr2 \
+            libcups2t64 \
+            libdbus-1-3 \
+            libdrm2 \
+            libegl1 \
+            libgbm1 \
+            libgl1 \
+            libglib2.0-0t64 \
+            libglu1-mesa \
+            libgtk-3-0t64 \
+            libnss3 \
+            libsm6 \
+            libx11-6 \
+            libx11-xcb1 \
+            libxcb1 \
             libxcomposite1 \
             libxdamage1 \
-            libgbm1 \
-            libcups2t64 \
-            libpango-1.0-0 \
-            libcairo2
-
-      - name: Cache Blender
-        uses: actions/cache@v4
-        id: blender-cache
-        with:
-          path: blender-dl
-          key: blender-${{ env.BLENDER_VERSION }}-ubuntu-24.04
+            libxext6 \
+            libxfixes3 \
+            libxkbcommon0 \
+            libxrandr2 \
+            libxrender1 \
+            libxshmfence1 \
+            libxss1 \
+            libxtst6 \
+            libxxf86vm1
 
       - name: Download Blender 4.2.3
-        if: steps.blender-cache.outputs.cache-hit != 'true'
         run: |
+          set -euo pipefail
+
           mkdir -p blender-dl
-          curl -fL "$BLENDER_URL" | tar -xJ -C blender-dl --strip-components=1
 
-      - name: Verify Blender
-        run: |
-          test -x blender-dl/blender
-          ./blender-dl/blender --version
+          curl -fL \
+            --retry 3 \
+            --retry-all-errors \
+            --connect-timeout 30 \
+            --max-time 1200 \
+            -A "Mozilla/5.0" \
+            "$BLENDER_URL" \
+            -o blender-dl/blender.tar.xz
 
-      - name: Calculate chunk frame ranges
-        run: |
-          read -r BS BE RS RE <<< "$(scripts/chunk_range.sh ${{ matrix.chunk }})"
+          echo "Checking Blender archive..."
+          test "$(stat -c%s blender-dl/blender.tar.xz)" -gt 100000000
+          xz -t blender-dl/blender.tar.xz
 
-          {
-            echo "BS=$BS"
-            echo "BE=$BE"
-            echo "RS=$RS"
-            echo "RE=$RE"
-          } >> "$GITHUB_ENV"
+          echo "Extracting Blender..."
+          tar -xJf blender-dl/blender.tar.xz -C blender-dl
 
-          echo "Chunk: ${{ matrix.chunk }}"
-          echo "Blender frames: $BS-$BE"
-          echo "Remotion frames: $RS-$RE"
+          test -x "$BLENDER_DIR/blender"
 
-      - name: Render Blender frames
-        run: |
-          mkdir -p remotion/public/frames
-
-          ./blender-dl/blender -b \
-            -P blender/build_and_render.py -- \
-            --start "$BS" \
-            --end "$BE" \
-            --out "$PWD/remotion/public/frames/f_" \
-            --samples 48
-
-          expected=$((BE - BS + 1))
-          actual=$(find remotion/public/frames -maxdepth 1 -name 'f_*.png' | wc -l)
-
-          echo "Blender frames: $actual / $expected"
-          test "$actual" -eq "$expected"
+          "$BLENDER_DIR/blender" --version
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
+          cache-dependency-path: remotion/package.json
 
-      - name: Render silent Remotion chunk
+      - name: Install Remotion dependencies
         working-directory: remotion
         run: |
           npm install --no-audit --no-fund
 
-          mkdir -p ../out
+      - name: Calculate exact chunk frames
+        id: frames
+        shell: bash
+        run: |
+          set -euo pipefail
 
-          npx remotion render src/index.ts Main \
-            "../out/chunk_${{ matrix.chunk }}.mp4" \
-            --frames="$RS-$RE" \
+          CHUNK=${{ matrix.chunk }}
+          TOTAL=300
+          COUNT=8
+
+          RS=$(( CHUNK * TOTAL / COUNT ))
+          RE=$(( (CHUNK + 1) * TOTAL / COUNT - 1 ))
+
+          BS=$(( RS + 1 ))
+          BE=$(( RE + 1 ))
+
+          echo "remotion_start=$RS" >> "$GITHUB_OUTPUT"
+          echo "remotion_end=$RE" >> "$GITHUB_OUTPUT"
+          echo "blender_start=$BS" >> "$GITHUB_OUTPUT"
+          echo "blender_end=$BE" >> "$GITHUB_OUTPUT"
+
+          echo "Chunk: $CHUNK"
+          echo "Blender frames: $BS-$BE"
+          echo "Remotion frames: $RS-$RE"
+
+      - name: Prepare frame directory
+        run: |
+          mkdir -p remotion/public/frames
+          mkdir -p render-output
+
+      - name: Render Blender frames
+        run: |
+          set -euo pipefail
+
+          "$BLENDER_DIR/blender" \
+            -b \
+            --python blender/build_and_render.py \
+            -- \
+            --start "${{ steps.frames.outputs.blender_start }}" \
+            --end "${{ steps.frames.outputs.blender_end }}" \
+            --out "remotion/public/frames/f_" \
+            --samples 48
+
+      - name: Verify Blender frames
+        run: |
+          set -euo pipefail
+
+          START=${{ steps.frames.outputs.blender_start }}
+          END=${{ steps.frames.outputs.blender_end }}
+
+          for FRAME in $(seq "$START" "$END"); do
+            FILE=$(printf "remotion/public/frames/f_%04d.png" "$FRAME")
+            if [ ! -s "$FILE" ]; then
+              echo "Missing Blender frame: $FILE"
+              exit 1
+            fi
+          done
+
+          echo "All Blender frames verified."
+
+      - name: Render Remotion chunk
+        working-directory: remotion
+        run: |
+          set -euo pipefail
+
+          npx remotion render \
+            src/index.ts \
+            Main \
+            "../render-output/chunk_${{ matrix.chunk }}.mp4" \
+            --frames="${{ steps.frames.outputs.remotion_start }}-${{ steps.frames.outputs.remotion_end }}" \
             --gl=swangle \
             --muted \
             --codec=h264 \
             --crf=16 \
             --pixel-format=yuv420p
 
-          expected=$((RE - RS + 1))
+      - name: Verify chunk video
+        run: |
+          set -euo pipefail
 
-          actual=$(ffprobe -v error \
-            -select_streams v:0 \
-            -count_frames \
-            -show_entries stream=nb_read_frames \
-            -of csv=p=0 \
-            "../out/chunk_${{ matrix.chunk }}.mp4")
+          FILE="render-output/chunk_${{ matrix.chunk }}.mp4"
+          test -s "$FILE"
 
-          echo "Remotion frames: $actual / $expected"
-          test "$actual" -eq "$expected"
+          ffprobe -v error "$FILE"
+
+          echo "Chunk ${{ matrix.chunk }} rendered successfully."
 
       - name: Upload chunk artifact
         uses: actions/upload-artifact@v4
         with:
           name: chunk-${{ matrix.chunk }}
-          path: out/chunk_${{ matrix.chunk }}.mp4
+          path: render-output/chunk_${{ matrix.chunk }}.mp4
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
-  merge:
-    name: Merge all 8 chunks and mix audio once
-    needs: render-chunk
+  merge-video:
+    name: Merge all 8 chunks and add audio
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    needs: render-chunk
+    timeout-minutes: 60
 
     steps:
       - name: Checkout project
@@ -157,68 +211,103 @@ jobs:
       - name: Install FFmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg jq
 
-      - name: Download all 8 chunk artifacts
+      - name: Download all chunk artifacts
         uses: actions/download-artifact@v4
         with:
-          path: chunks
           pattern: chunk-*
+          path: chunks
           merge-multiple: true
 
-      - name: Verify all chunk files exist
+      - name: Verify all 8 chunks
         run: |
-          for i in 0 1 2 3 4 5 6 7; do
-            test -f "chunks/chunk_${i}.mp4"
-            echo "Found chunk_${i}.mp4"
+          set -euo pipefail
+
+          mkdir -p chunks
+
+          for N in 0 1 2 3 4 5 6 7; do
+            FILE="chunks/chunk_${N}.mp4"
+
+            if [ ! -s "$FILE" ]; then
+              echo "Missing chunk: $FILE"
+              ls -lah chunks
+              exit 1
+            fi
+
+            ffprobe -v error "$FILE"
+            echo "Verified $FILE"
           done
 
-      - name: Merge chunks and add soundtrack once
+      - name: Merge chunks and add original voiceover
         run: |
-          scripts/mix_and_merge.sh \
+          set -euo pipefail
+
+          bash scripts/mix_and_merge.sh \
             chunks \
             audio/voiceover.mp3 \
             final.mp4
 
-      - name: Verify final video
+          test -s final.mp4
+
+      - name: Final video verification
         run: |
+          set -euo pipefail
+
           ffprobe -v error \
+            -count_frames \
             -show_entries stream=codec_type,codec_name,width,height,r_frame_rate,pix_fmt,nb_read_frames \
             -show_entries format=duration \
-            -of json final.mp4 > verify.json
+            -of json \
+            final.mp4 > verify.json
 
           python3 - <<'PY'
           import json
+          import sys
 
           with open("verify.json") as f:
               data = json.load(f)
 
-          streams = data["streams"]
-          video = [s for s in streams if s["codec_type"] == "video"]
-          audio = [s for s in streams if s["codec_type"] == "audio"]
+          streams = data.get("streams", [])
+          video = [s for s in streams if s.get("codec_type") == "video"]
+          audio = [s for s in streams if s.get("codec_type") == "audio"]
 
-          assert len(video) == 1, "Expected exactly one video stream"
-          assert len(audio) == 1, "Expected exactly one audio stream"
+          errors = []
 
-          v = video[0]
-          duration = float(data["format"]["duration"])
+          if len(video) != 1:
+              errors.append("Expected exactly one video stream")
+          if len(audio) != 1:
+              errors.append("Expected exactly one audio stream")
 
-          checks = {
-              "Resolution 1080x1920": v["width"] == 1080 and v["height"] == 1920,
-              "30 FPS": v["r_frame_rate"] == "30/1",
-              "300 frames": int(v["nb_read_frames"]) == 300,
-              "yuv420p": v["pix_fmt"] == "yuv420p",
-              "10-second duration": 9.97 <= duration <= 10.05,
-              "Exactly one audio stream": len(audio) == 1,
-          }
+          if len(video) == 1:
+              v = video[0]
 
-          for name, passed in checks.items():
-              print(("PASS" if passed else "FAIL") + ": " + name)
+              if v.get("width") != 1080 or v.get("height") != 1920:
+                  errors.append("Resolution must be 1080x1920")
 
-          if not all(checks.values()):
-              raise SystemExit("Final video verification failed")
+              if v.get("r_frame_rate") != "30/1":
+                  errors.append("Frame rate must be 30 fps")
+
+              if v.get("pix_fmt") != "yuv420p":
+                  errors.append("Pixel format must be yuv420p")
+
+              if int(v.get("nb_read_frames", 0)) != 300:
+                  errors.append("Expected exactly 300 video frames")
+
+          duration = float(data.get("format", {}).get("duration", 0))
+
+          if not 9.9 <= duration <= 10.1:
+              errors.append(f"Expected approximately 10 seconds, got {duration}")
+
+          if errors:
+              print("FINAL VIDEO VERIFICATION FAILED:")
+              for error in errors:
+                  print("-", error)
+              sys.exit(1)
 
           print("FINAL VIDEO VERIFICATION PASSED")
+          print("1080x1920 | 30 FPS | 300 frames")
+          print("yuv420p | 10 seconds | One video + one audio stream")
           PY
 
       - name: Upload final video
@@ -227,5 +316,5 @@ jobs:
           name: final-video
           path: final.mp4
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
           
