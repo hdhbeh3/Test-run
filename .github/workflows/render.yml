@@ -31,11 +31,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            curl \
-            xz-utils \
-            tar \
-            ffmpeg \
-            jq \
+            curl xz-utils tar ffmpeg jq \
             libasound2t64 \
             libatk1.0-0t64 \
             libatk-bridge2.0-0t64 \
@@ -88,15 +84,12 @@ jobs:
           tar -xJf blender-dl/blender.tar.xz -C blender-dl
 
           test -x "$BLENDER_DIR/blender"
-
           "$BLENDER_DIR/blender" --version
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
-          cache-dependency-path: remotion/package.json
 
       - name: Install Remotion dependencies
         working-directory: remotion
@@ -185,7 +178,6 @@ jobs:
 
           FILE="render-output/chunk_${{ matrix.chunk }}.mp4"
           test -s "$FILE"
-
           ffprobe -v error "$FILE"
 
           echo "Chunk ${{ matrix.chunk }} rendered successfully."
@@ -223,8 +215,6 @@ jobs:
       - name: Verify all 8 chunks
         run: |
           set -euo pipefail
-
-          mkdir -p chunks
 
           for N in 0 1 2 3 4 5 6 7; do
             FILE="chunks/chunk_${N}.mp4"
@@ -276,6 +266,7 @@ jobs:
 
           if len(video) != 1:
               errors.append("Expected exactly one video stream")
+
           if len(audio) != 1:
               errors.append("Expected exactly one audio stream")
 
