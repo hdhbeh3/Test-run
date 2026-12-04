@@ -23,8 +23,20 @@ jobs:
         chunk: [0, 1, 2, 3, 4, 5, 6, 7]
 
     steps:
-      - name: Checkout project
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Install unzip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip
+
+      - name: Extract project ZIP
+        run: |
+          set -euo pipefail
+          test -f excavator_project_v2.zip
+          unzip -oq excavator_project_v2.zip -d .
+          echo "ZIP extracted."
 
       - name: Check project structure
         run: |
@@ -36,6 +48,7 @@ jobs:
           test -f excavator_project/blender/build_and_render.py
           test -f excavator_project/scripts/mix_and_merge.sh
           test -f excavator_project/audio/voiceover.mp3
+          test -f excavator_project/remotion/package.json
           echo "Project structure verified."
 
       - name: Install system dependencies
@@ -129,8 +142,8 @@ jobs:
           echo "blender_end=$BE" >> "$GITHUB_OUTPUT"
 
           echo "Chunk $CHUNK"
-          echo "Blender: $BS-$BE"
-          echo "Remotion: $RS-$RE"
+          echo "Blender frames: $BS-$BE"
+          echo "Remotion frames: $RS-$RE"
 
       - name: Prepare frame directory
         working-directory: excavator_project
@@ -162,10 +175,10 @@ jobs:
 
           for FRAME in $(seq "$START" "$END"); do
             FILE=$(printf "remotion/public/frames/f_%04d.png" "$FRAME")
-            if [ ! -s "$FILE" ]; then
+            test -s "$FILE" || {
               echo "Missing frame: $FILE"
               exit 1
-            fi
+            }
           done
 
           echo "All Blender frames verified."
@@ -211,13 +224,20 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - name: Checkout project
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install FFmpeg
+      - name: Install unzip and FFmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg jq
+          sudo apt-get install -y unzip ffmpeg jq
+
+      - name: Extract project ZIP
+        run: |
+          set -euo pipefail
+          unzip -oq excavator_project_v2.zip -d .
+          test -f excavator_project/scripts/mix_and_merge.sh
+          test -f excavator_project/audio/voiceover.mp3
 
       - name: Download all chunk artifacts
         uses: actions/download-artifact@v4
@@ -233,13 +253,11 @@ jobs:
 
           for N in 0 1 2 3 4 5 6 7; do
             FILE="chunks/chunk_${N}.mp4"
-
-            if [ ! -s "$FILE" ]; then
+            test -s "$FILE" || {
               echo "Missing chunk: $FILE"
               ls -lah chunks
               exit 1
-            fi
-
+            }
             ffprobe -v error "$FILE"
             echo "Verified $FILE"
           done
