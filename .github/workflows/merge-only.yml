@@ -1,0 +1,145 @@
+name: Merge Existing Excavator Chunks
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Previous GitHub Actions run ID containing chunk-0 through chunk-7"
+        required: true
+        type: string
+        default: "47283036137"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  merge-only:
+    name: Reuse chunks, merge, and fix final format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install unzip and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip ffmpeg
+
+      - name: Extract project ZIP
+        run: |
+          set -euo pipefail
+          test -f excavator_project_v2.zip
+          unzip -oq excavator_project_v2.zip -d .
+          test -f excavator_project/scripts/mix_and_merge.sh
+          test -f excavator_project/audio/voiceover.mp3
+          echo "Project files ready."
+
+      - name: Download the 8 existing chunk artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: excavator_project/chunks
+          merge-multiple: true
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify all 8 downloaded chunks
+        working-directory: excavator_project
+        shell: bash
+        run: |
+          set -euo pipefail
+          for N in 0 1 2 3 4 5 6 7; do
+            FILE="chunks/chunk_${N}.mp4"
+            if [ ! -s "$FILE" ]; then
+              echo "Missing artifact file: $FILE"
+              echo "Downloaded files:"
+              find chunks -maxdepth 2 -type f -print || true
+              exit 1
+            fi
+            ffprobe -v error "$FILE"
+            echo "Verified $FILE"
+          done
+
+      - name: Merge chunks and add original voiceover once
+        working-directory: excavator_project
+        run: |
+          set -euo pipefail
+          bash scripts/mix_and_merge.sh chunks audio/voiceover.mp3 final.mp4
+          test -s final.mp4
+
+      - name: Convert final video to yuv420p (no scene re-render)
+        working-directory: excavator_project
+        run: |
+          set -euo pipefail
+          ffmpeg -y -i final.mp4 \
+            -map 0:v:0 -map 0:a:0 \
+            -vf "format=yuv420p" \
+            -c:v libx264 -preset medium -crf 16 -pix_fmt yuv420p \
+            -c:a aac -b:a 192k \
+            -movflags +faststart \
+            final-fixed.mp4
+          mv final-fixed.mp4 final.mp4
+          test -s final.mp4
+
+      - name: Verify final video
+        working-directory: excavator_project
+        run: |
+          set -euo pipefail
+          ffprobe -v error -count_frames \
+            -show_entries stream=codec_type,codec_name,width,height,r_frame_rate,pix_fmt,nb_read_frames \
+            -show_entries format=duration \
+            -of json final.mp4 > verify.json
+
+          python3 - <<'PY'
+          import json
+          import sys
+
+          with open("verify.json", encoding="utf-8") as f:
+              data = json.load(f)
+
+          streams = data.get("streams", [])
+          video = [s for s in streams if s.get("codec_type") == "video"]
+          audio = [s for s in streams if s.get("codec_type") == "audio"]
+          errors = []
+
+          if len(video) != 1:
+              errors.append("Expected exactly one video stream")
+          if len(audio) != 1:
+              errors.append("Expected exactly one audio stream")
+
+          if len(video) == 1:
+              v = video[0]
+              if v.get("width") != 1080 or v.get("height") != 1920:
+                  errors.append("Resolution must be 1080x1920")
+              if v.get("r_frame_rate") != "30/1":
+                  errors.append("Frame rate must be 30 fps")
+              if v.get("pix_fmt") != "yuv420p":
+                  errors.append("Pixel format must be yuv420p")
+              if int(v.get("nb_read_frames", 0)) != 300:
+                  errors.append("Expected 300 frames")
+
+          duration = float(data.get("format", {}).get("duration", 0))
+          if not 9.9 <= duration <= 10.1:
+              errors.append(f"Expected 10 seconds, got {duration:.3f}")
+
+          if errors:
+              print("FINAL VERIFICATION FAILED")
+              for error in errors:
+                  print("-", error)
+              sys.exit(1)
+
+          print("FINAL VIDEO VERIFICATION PASSED")
+          print("1080x1920 | 30 FPS | 300 frames")
+          print("yuv420p | 10 seconds | one video + one audio stream")
+          PY
+
+      - name: Upload final video
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-video
+          path: excavator_project/final.mp4
+          if-no-files-found: error
+          retention-days: 7
