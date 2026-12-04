@@ -7,9 +7,8 @@ permissions:
   contents: read
 
 env:
-  BLENDER_VERSION: "4.2.3"
-  BLENDER_URL: "https://mirror.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz"
-  BLENDER_DIR: blender-dl/blender-4.2.3-linux-x64
+  BLENDER_URL: https://mirror.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz
+  BLENDER_DIR: ../blender-dl/blender-4.2.3-linux-x64
 
 jobs:
   render-chunk:
@@ -26,6 +25,18 @@ jobs:
     steps:
       - name: Checkout project
         uses: actions/checkout@v4
+
+      - name: Check project structure
+        run: |
+          set -euo pipefail
+          test -d excavator_project/blender
+          test -d excavator_project/remotion
+          test -d excavator_project/scripts
+          test -d excavator_project/audio
+          test -f excavator_project/blender/build_and_render.py
+          test -f excavator_project/scripts/mix_and_merge.sh
+          test -f excavator_project/audio/voiceover.mp3
+          echo "Project structure verified."
 
       - name: Install system dependencies
         run: |
@@ -62,10 +73,11 @@ jobs:
             libxxf86vm1
 
       - name: Download Blender 4.2.3
+        working-directory: excavator_project
         run: |
           set -euo pipefail
 
-          mkdir -p blender-dl
+          mkdir -p ../blender-dl
 
           curl -fL \
             --retry 3 \
@@ -74,14 +86,13 @@ jobs:
             --max-time 1200 \
             -A "Mozilla/5.0" \
             "$BLENDER_URL" \
-            -o blender-dl/blender.tar.xz
+            -o ../blender-dl/blender.tar.xz
 
-          echo "Checking Blender archive..."
-          test "$(stat -c%s blender-dl/blender.tar.xz)" -gt 100000000
-          xz -t blender-dl/blender.tar.xz
+          test "$(stat -c%s ../blender-dl/blender.tar.xz)" -gt 100000000
+          xz -t ../blender-dl/blender.tar.xz
 
-          echo "Extracting Blender..."
-          tar -xJf blender-dl/blender.tar.xz -C blender-dl
+          tar -xJf ../blender-dl/blender.tar.xz \
+            -C ../blender-dl
 
           test -x "$BLENDER_DIR/blender"
           "$BLENDER_DIR/blender" --version
@@ -92,7 +103,7 @@ jobs:
           node-version: 20
 
       - name: Install Remotion dependencies
-        working-directory: remotion
+        working-directory: excavator_project/remotion
         run: |
           npm install --no-audit --no-fund
 
@@ -117,16 +128,18 @@ jobs:
           echo "blender_start=$BS" >> "$GITHUB_OUTPUT"
           echo "blender_end=$BE" >> "$GITHUB_OUTPUT"
 
-          echo "Chunk: $CHUNK"
-          echo "Blender frames: $BS-$BE"
-          echo "Remotion frames: $RS-$RE"
+          echo "Chunk $CHUNK"
+          echo "Blender: $BS-$BE"
+          echo "Remotion: $RS-$RE"
 
       - name: Prepare frame directory
+        working-directory: excavator_project
         run: |
           mkdir -p remotion/public/frames
           mkdir -p render-output
 
       - name: Render Blender frames
+        working-directory: excavator_project
         run: |
           set -euo pipefail
 
@@ -140,6 +153,7 @@ jobs:
             --samples 48
 
       - name: Verify Blender frames
+        working-directory: excavator_project
         run: |
           set -euo pipefail
 
@@ -149,7 +163,7 @@ jobs:
           for FRAME in $(seq "$START" "$END"); do
             FILE=$(printf "remotion/public/frames/f_%04d.png" "$FRAME")
             if [ ! -s "$FILE" ]; then
-              echo "Missing Blender frame: $FILE"
+              echo "Missing frame: $FILE"
               exit 1
             fi
           done
@@ -157,7 +171,7 @@ jobs:
           echo "All Blender frames verified."
 
       - name: Render Remotion chunk
-        working-directory: remotion
+        working-directory: excavator_project/remotion
         run: |
           set -euo pipefail
 
@@ -173,25 +187,25 @@ jobs:
             --pixel-format=yuv420p
 
       - name: Verify chunk video
+        working-directory: excavator_project
         run: |
           set -euo pipefail
 
           FILE="render-output/chunk_${{ matrix.chunk }}.mp4"
           test -s "$FILE"
           ffprobe -v error "$FILE"
-
-          echo "Chunk ${{ matrix.chunk }} rendered successfully."
+          echo "Chunk verified."
 
       - name: Upload chunk artifact
         uses: actions/upload-artifact@v4
         with:
           name: chunk-${{ matrix.chunk }}
-          path: render-output/chunk_${{ matrix.chunk }}.mp4
+          path: excavator_project/render-output/chunk_${{ matrix.chunk }}.mp4
           if-no-files-found: error
           retention-days: 3
 
   merge-video:
-    name: Merge all 8 chunks and add audio
+    name: Merge all chunks and add voiceover
     runs-on: ubuntu-24.04
     needs: render-chunk
     timeout-minutes: 60
@@ -209,10 +223,11 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: chunk-*
-          path: chunks
+          path: excavator_project/chunks
           merge-multiple: true
 
       - name: Verify all 8 chunks
+        working-directory: excavator_project
         run: |
           set -euo pipefail
 
@@ -230,6 +245,7 @@ jobs:
           done
 
       - name: Merge chunks and add original voiceover
+        working-directory: excavator_project
         run: |
           set -euo pipefail
 
@@ -241,6 +257,7 @@ jobs:
           test -s final.mp4
 
       - name: Final video verification
+        working-directory: excavator_project
         run: |
           set -euo pipefail
 
@@ -283,15 +300,15 @@ jobs:
                   errors.append("Pixel format must be yuv420p")
 
               if int(v.get("nb_read_frames", 0)) != 300:
-                  errors.append("Expected exactly 300 video frames")
+                  errors.append("Expected 300 frames")
 
           duration = float(data.get("format", {}).get("duration", 0))
 
           if not 9.9 <= duration <= 10.1:
-              errors.append(f"Expected approximately 10 seconds, got {duration}")
+              errors.append(f"Expected 10 seconds, got {duration}")
 
           if errors:
-              print("FINAL VIDEO VERIFICATION FAILED:")
+              print("FINAL VERIFICATION FAILED")
               for error in errors:
                   print("-", error)
               sys.exit(1)
@@ -305,7 +322,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: final-video
-          path: final.mp4
+          path: excavator_project/final.mp4
           if-no-files-found: error
           retention-days: 7
           
